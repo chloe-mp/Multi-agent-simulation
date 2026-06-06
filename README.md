@@ -1,0 +1,56 @@
+# Simulateur de négociation B2B multi-agents
+
+Simulation pédagogique d'une négociation commerciale entre deux agents LLM (commercial et agriculteur) sur la vente d'engrais organique premium. Projet exploratoire dans la lignée de mes travaux sur les SMA traditionnels et l'IA agentique (article ECAI 2025).
+
+## Contexte
+
+Le projet simule une négociation entre Pierre (commercial fictif de FertIA) et Didier (agriculteur fictif en Picardie) sur un engrais organique premium issu de surplus de digestats néerlandais. Le contexte sectoriel intègre des faits chiffrés réels sur la crise des engrais (détroit d'Ormuz, MACF européen, directive Nitrates).
+
+## Architecture
+
+- `agent.py` — Classe `Agent` et boucle de négociation
+- `models.py` — Modèles Pydantic (`DecisionNegociation`, `Tour`, `Resultat`, `Negociation`)
+- `contexte.py` — Contextes sectoriels (géopolitique, filière néerlandaise)
+- `json_chat_history.py` — Persistance JSON atomique, audit a posteriori
+- `test_negociation.py` — Tests unitaires (pytest)
+
+## Architecture défensive
+
+Le système combine plusieurs couches de défense contre les défaillances LLM :
+
+1. **Prompts riches** avec contexte sectoriel injecté par f-strings
+2. **Schéma JSON Pydantic** avec ordre des champs optimisé (`message` en premier pour forcer le raisonnement avant la décision)
+3. **Validation Pydantic** via `@model_validator` (rejet de `statut=accepte` sans `prix_propose`)
+4. **Décorateur retry** gérant trois types d'exceptions (`ResponseError`, `ConnectionError`, `ValidationError`)
+5. **Pattern transactionnel** sur `self.messages` (mutation seulement après succès)
+6. **Écriture atomique** des fichiers JSON (préservation des fichiers corrompus avec suffixe `.corrupt`)
+7. **Audit a posteriori** des hallucinations de prix (`auditer_negociation`)
+
+## Installation
+
+Prérequis : Python 3.13, [Ollama](https://ollama.com) installé avec le modèle `qwen3:8b`.
+
+```bash
+git clone <url-du-repo>
+cd <nom-du-dossier>
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+ollama pull qwen3:8b
+```
+
+## Usage
+
+Lancer une simulation :
+
+```bash
+python agent.py
+```
+
+Les négociations sont sauvegardées dans `negociations.json`.
+
+## Tests
+
+```bash
+pytest test_negociation.py -v
+```
