@@ -62,20 +62,24 @@ class DecisionNegociation(BaseModel):
         return self
 
 class Tour(BaseModel):
-    """Un tour de parole dans une négociation : qui parle, et ce qu'il dit."""
+    """Un tour de parole dans une négociation : UNE seule prise de parole
+    (qui parle, et ce qu'il dit). À distinguer d'un 'round' = un aller-retour
+    complet fermier + vendeur (compté par nombre_rounds dans Resultat)."""
     role: Literal['fermier', 'vendeur']
     decision: DecisionNegociation
 
 class Resultat(BaseModel):
     """Issue finale d'une négociation."""
-    statut_final: Literal['refuse', 'accepte', 'max_tours_atteint', 'erreur']
+    statut_final: Literal['refuse', 'accepte', 'max_rounds_atteint', 'erreur']
     prix_final: float | None = Field(default=None, gt=0)
-    nombre_tours: int
+    # nb de ROUNDS complets (aller-retour fermier + vendeur) écoulés.
+    # Différent du nombre de prises de parole, qui est len(tours).
+    nombre_rounds: int
 
 class Negociation(BaseModel):
     """Trace complète d'une négociation, prête à être sérialisée."""
     horodatage: str # format ISO 8601, ex: "2026-06-02T08:15:00"
     modele: str
     temperature: float
-    tours: list[Tour]
+    tours: list[Tour]  # toutes les prises de parole, dans l'ordre
     resultat: Resultat

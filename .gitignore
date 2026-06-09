@@ -24,3 +24,4 @@ venv/
 *.corrupt
 *.tmp
 .env
+negociations.json

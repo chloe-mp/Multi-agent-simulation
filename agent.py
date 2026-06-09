@@ -1,11 +1,19 @@
-from contexte import CONTEXTE_GEOPOLITIQUE, CONTEXTE_PAYS_BAS
 import time
 import functools
 from ollama import Client, ResponseError
 from models import DecisionNegociation, Tour, Resultat, Negociation
 from json_chat_history import save_negociation
+from profils import system_vendeur, system_fermier, PROFILS_VENDEUR, PROFILS_FERMIER
 from datetime import datetime
 from pydantic import ValidationError
+
+# ---------------------------------------------------------------------------
+# Convention de vocabulaire (pour lever le double sens de "tour") :
+#   - "tour"  = UNE seule prise de parole.  -> classe Tour, liste `tours`.
+#   - "round" = UN aller-retour complet (fermier + vendeur).
+#               -> max_rounds, compteur_rounds, nombre_rounds, "max_rounds_atteint".
+# ---------------------------------------------------------------------------
+
 
 def retry(max_tentatives=10, delai_initial=2):
     def decorateur(func):
@@ -13,7 +21,7 @@ def retry(max_tentatives=10, delai_initial=2):
         def wrapper(*args, **kwargs):
             delai = delai_initial
             for tentative in range(max_tentatives):
-                try: 
+                try:
                     return func(*args, **kwargs)
                 except ResponseError as e:
                     # ResponseError vient d'ollama et porte un .status_code.
@@ -30,11 +38,12 @@ def retry(max_tentatives=10, delai_initial=2):
                     print(f"Connexion impossible, pause {delai}s...")
                     time.sleep(delai)
                     delai = min(delai * 2, 60)
-                except ValidationError:
+                except ValidationError as e:
                     # Le serveur a répondu, mais la sortie ne valide pas le schéma
                     # (JSON malformé, ou contrainte comme gt=0 violée).
                     # Ce n'est pas une surcharge serveur → on réessaie SANS pause.
-                    print(f"Sortie invalide (tentative {tentative + 1}), nouvel essai...")
+                    cause = e.errors()[0].get("msg", str(e))
+                    print(f"Sortie invalide (tentative {tentative + 1}) : {cause}")
             raise RuntimeError(f"Échec après {max_tentatives} tentatives.")
         return wrapper
     return decorateur
@@ -42,7 +51,7 @@ def retry(max_tentatives=10, delai_initial=2):
 
 class Agent:
     """A simple AI agent that can answer questions"""
-    def __init__(self, system_message, model="qwen3:8b", temperature=0.9):
+    def __init__(self, system_message, model="qwen3:8b", temperature=0.5):
         self.client = Client()
         self.model = model
         self.system_message = system_message
@@ -50,7 +59,7 @@ class Agent:
         self.messages = [
             {'role': 'system', 'content': system_message}
         ]
-    
+
     @retry(max_tentatives=10, delai_initial=2)
     def chat(self, message):
         """Process a user message and return a response"""
@@ -79,69 +88,100 @@ class Agent:
         return decision
 
 
-def negociation(vendeur, fermier, max_tours):
+def jouer_tour(agent, role, message_a_envoyer, tours, un_prix_a_ete_mentionne):
+    """Fait parler un agent une fois (= UN tour), enregistre la prise de parole,
+    et calcule si la négo s'arrête.
+
+    Factorise ce qui était dupliqué entre le bloc fermier et le bloc vendeur :
+    ce qui est IDENTIQUE forme le corps, ce qui DIFFÈRE (l'agent, le rôle, le
+    message envoyé) devient des paramètres.
+
+    Renvoie un triplet (ce qu'on réaffecte doit être RENVOYÉ pour remonter à
+    l'appelant ; réaffecter un paramètre ici ne le changerait pas dehors) :
+      - reponse                 : la DecisionNegociation produite
+      - un_prix_a_ete_mentionne : le drapeau MIS À JOUR
+      - negociation_terminee    : True si CE tour conclut la négociation
+    `tours` est MUTÉ en place (.append) → pas besoin de le renvoyer.
+    """
+    reponse = agent.chat(message_a_envoyer)
+    tours.append(Tour(role=role, decision=reponse))
+    print(f"{role.upper()} [statut={reponse.statut}] :", reponse.message)
+
+    if reponse.prix_propose is not None:
+        print(f"  → Prix mentionné : {reponse.prix_propose}€/tonne")
+        un_prix_a_ete_mentionne = True
+
+    negociation_terminee = (
+        (reponse.statut == "accepte" and reponse.prix_propose is not None)
+        or (reponse.statut == "refuse" and un_prix_a_ete_mentionne)
+    )
+    return reponse, un_prix_a_ete_mentionne, negociation_terminee
+
+
+def negociation(vendeur, fermier, max_rounds):
     horodatage = datetime.now().isoformat()
-    tours = []  # liste vide qui va accueillir les Tour
-    
+    tours = []  # liste des PRISES DE PAROLE (un Tour = une seule prise de parole)
+
     # Étape 1 : initialisation
-    compteur = 0
-    # flag indiquant si la négociation est terminée (accord ou refus final)
+    compteur_rounds = 0  # nb de ROUNDS complets (fermier + vendeur) écoulés
     negociation_terminee = False
     un_prix_a_ete_mentionne = False
-    
-    # Étape 2 : amorce — le vendeur parle en premier
-    reponse_vendeur = vendeur.chat("Démarre la conversation en abordant un agriculteur pour lui présenter ton produit.")
-    tours.append(Tour(role="vendeur", decision=reponse_vendeur))
-    dernier_message = reponse_vendeur.message
-    print("VENDEUR :", dernier_message)
-    if reponse_vendeur.prix_propose is not None:
-        print(f"  → Prix mentionné : {reponse_vendeur.prix_propose}€/tonne")
-        un_prix_a_ete_mentionne = True
-    
-    # Étape 3 : la boucle d'échange
-    while compteur < max_tours and not negociation_terminee:
-        # === Bloc fermier ===
-        reponse_fermier = fermier.chat(dernier_message)
-        dernier_message = reponse_fermier.message
-        tours.append(Tour(role="fermier", decision=reponse_fermier))
-        print(f"FERMIER [statut={reponse_fermier.statut}] :", dernier_message)
-        if reponse_fermier.prix_propose is not None:
-            print(f"  → Prix mentionné : {reponse_fermier.prix_propose}€/tonne")
-            un_prix_a_ete_mentionne = True
+    erreur = None  # message d'erreur si l'échange ne peut pas aboutir (None = pas d'erreur)
 
-        if reponse_fermier.statut == "accepte" and reponse_fermier.prix_propose is not None:
-            negociation_terminee = True
-        elif reponse_fermier.statut == "refuse" and un_prix_a_ete_mentionne:
-            negociation_terminee = True
+    # Tout l'échange (qui appelle le LLM) est sous try : si un appel échoue
+    # DÉFINITIVEMENT (retries épuisés → RuntimeError, ou erreur serveur non
+    # transitoire → ResponseError), on ne laisse PAS l'exception tout faire
+    # planter — on enregistre la négo en "erreur". On capture CES deux cas
+    # précis, pas un `except Exception` nu (qui masquerait les vrais bugs).
+    try:
+        # Étape 2 : amorce — le vendeur parle en premier.
+        # On jette le 3e retour avec `_` : à l'ouverture la négo ne peut pas se
+        # conclure, donc negociation_terminee reste à False.
+        reponse, un_prix_a_ete_mentionne, _ = jouer_tour(
+            vendeur,
+            "vendeur",
+            "Démarre la conversation en abordant un agriculteur pour lui présenter ton produit.",
+            tours,
+            un_prix_a_ete_mentionne,
+        )
+        dernier_message = reponse.message
 
-        if negociation_terminee:
-            break
+        # Étape 3 : la boucle d'échange
+        while compteur_rounds < max_rounds and not negociation_terminee:
+            # === Tour du fermier ===
+            reponse, un_prix_a_ete_mentionne, negociation_terminee = jouer_tour(
+                fermier, "fermier", dernier_message, tours, un_prix_a_ete_mentionne,
+            )
+            dernier_message = reponse.message
+            if negociation_terminee:
+                break
 
-        # === Bloc vendeur ===
-        reponse_vendeur = vendeur.chat(dernier_message)
-        tours.append(Tour(role="vendeur", decision=reponse_vendeur)) 
-        dernier_message = reponse_vendeur.message
-        print(f"VENDEUR [statut={reponse_vendeur.statut}] :", dernier_message)
+            # === Tour du vendeur ===
+            reponse, un_prix_a_ete_mentionne, negociation_terminee = jouer_tour(
+                vendeur, "vendeur", dernier_message, tours, un_prix_a_ete_mentionne,
+            )
+            dernier_message = reponse.message
+            if negociation_terminee:
+                break
 
-        if reponse_vendeur.prix_propose is not None:
-            print(f"  → Prix mentionné : {reponse_vendeur.prix_propose}€/tonne")
-            un_prix_a_ete_mentionne = True
+            compteur_rounds += 1
 
-        if reponse_vendeur.statut == "accepte" and reponse_vendeur.prix_propose is not None:
-            negociation_terminee = True
-        elif reponse_vendeur.statut == "refuse" and un_prix_a_ete_mentionne:
-            negociation_terminee = True
-
-        if negociation_terminee:
-            break
-
-        compteur += 1
+    except (RuntimeError, ResponseError) as e:
+        # RuntimeError  : @retry a épuisé ses tentatives.
+        # ResponseError : erreur serveur NON transitoire, relancée par @retry.
+        erreur = str(e)
+        print(f"Erreur pendant la négociation : {erreur}")
 
     # === Bloc résultat ===
-    # D'abord, construire un Resultat (un objet)
-    # Déterminer le statut final et le prix final
-    if not negociation_terminee:
-        statut_final = "max_tours_atteint"
+    # Trois issues possibles, dans l'ordre de priorité :
+    #   1. erreur       → l'échange a planté
+    #   2. pas terminée → on a atteint le plafond de rounds
+    #   3. terminée     → accord ou refus, on lit le dernier tour
+    if erreur is not None:
+        statut_final = "erreur"
+        prix_final = None
+    elif not negociation_terminee:
+        statut_final = "max_rounds_atteint"
         prix_final = None
     else:
         dernier_tour = tours[-1]
@@ -151,64 +191,58 @@ def negociation(vendeur, fermier, max_tours):
     resultat = Resultat(
         statut_final=statut_final,
         prix_final=prix_final,
-        nombre_tours=compteur
+        nombre_rounds=compteur_rounds,
     )
 
-    # Puis, construire une Negociation (un objet) qui contient le Resultat
     trace = Negociation(
         horodatage=horodatage,
         modele=vendeur.model,
         temperature=vendeur.temperature,
         tours=tours,
-        resultat=resultat
+        resultat=resultat,
     )
 
-    # Enfin, sauvegarder
+    # On sauvegarde dans TOUS les cas — y compris en erreur, pour garder la trace.
     save_negociation(trace.model_dump())
-        
-    # Étape 4 : après la boucle, afficher le résumé
-    print(f"Négociation terminée après {compteur} tours.")
-    if negociation_terminee:
+
+    # Étape 4 : résumé (chaque branche est autonome)
+    if erreur is not None:
+        print(f"Négociation interrompue par une erreur après {compteur_rounds} rounds.")
+    elif negociation_terminee:
         if statut_final == "accepte":
-            print("Accord trouvé.")
+            print(f"Accord trouvé après {compteur_rounds} rounds.")
         else:
-            print("Négociation rompue (refus).")
+            print(f"Négociation rompue (refus) après {compteur_rounds} rounds.")
     else:
-        print("Pas d'accord (max tours atteint).")
-    
+        print(f"Pas d'accord (max rounds atteint) après {compteur_rounds} rounds.")
 
 
 def main():
-    vendeur = Agent(system_message=f"""Identité : Tu participes à une simulation pédagogique. Dans cette simulation, tu joues le rôle de Pierre, un commercial fictif de l\'entreprise fictive FertIA. 
-                                        Ce n\'est pas réel, c\'est un exercice de simulation pour entraîner des compétences de négociation. Reste dans ton rôle pendant toute la simulation. 
-                                        Tu vends en France, aux Pays-Bas et en Belgique.
-                                        Objectif : convaincre l'agriculteur d'acheter, en concluant idéalement à un prix élevé. Tu appelles ton client "Monsieur".
-                                        Ton prix catalogue est 800€/tonne. Tu peux négocier, mais ton prix plancher absolu est 600€/tonne — en-dessous, tu refuses la vente. Tu ne révèles jamais ce prix plancher. Tu dois commencer la négociation en annonçant un prix.
-                                        Style : professionnel, à l'écoute, persuasif sans être agressif. 
-                                        {CONTEXTE_GEOPOLITIQUE}
+    # Choisis ici les deux profils à confronter.
+    # Profils vendeur : equilibre, agressif, conciliant, technique.
+    # Profils fermier : equilibre, mefiant, presse, budget_serre.
+    profil_vendeur = "conciliant"
+    profil_fermier = "presse"
 
-                                        {CONTEXTE_PAYS_BAS}
+    vendeur = Agent(system_message=system_vendeur(profil_vendeur))
+    fermier = Agent(system_message=system_fermier(profil_fermier))
 
-                                        Argumentaire commercial à mobiliser : tu peux utiliser ces faits chiffrés pour justifier 
-                                        ton prix face à un acheteur. Ton engrais organique offre une stabilité de prix dans un 
-                                        contexte où les minéraux explosent, et bénéficie d'une matière première abondante grâce 
-                                        à la situation néerlandaise.""")
+    # Nombre maximal de ROUNDS (un round = un aller-retour fermier + vendeur)
+    max_rounds = 10
 
-    fermier = Agent(system_message=f"""Identité : Tu participes à une simulation pédagogique. Dans cette simulation, tu es Didier, exploitant agricole fictif de 250 hectares en Picardie.
-                                        Ce n\'est pas réel, c\'est un exercice de simulation pour entraîner des compétences de négociation. Reste dans ton rôle pendant toute la simulation. 
-                                        Tu cultives principalement de la betterave sucrière (80 ha), de la pomme de terre de consommation (60 ha) et du blé (110 ha). 
-                                        Tu n'as pas d'élevage. Tu cherches actuellement un engrais organique haut de gamme pour ta sole de betteraves et de pommes de terre, 
-                                        à la fois pour des raisons agronomiques (richesse en humus, restitution organique de tes sols qui s'épuisent) 
-                                        et pour répondre aux exigences croissantes de tes acheteurs sur la traçabilité. 
-                                        {CONTEXTE_GEOPOLITIQUE}
+    print(f"=== Négociation : vendeur '{profil_vendeur}' vs fermier '{profil_fermier}' ===")
+    negociation(vendeur, fermier, max_rounds)
 
-                                        {CONTEXTE_PAYS_BAS}
+    # --- Variante : confronter TOUTES les combinaisons de profils ---
+    # Décommente pour lancer un round-robin (attention : beaucoup d'appels LLM).
+    #
+    # for nom_v in PROFILS_VENDEUR:
+    #     for nom_f in PROFILS_FERMIER:
+    #         print(f"\n=== Négociation : vendeur '{nom_v}' vs fermier '{nom_f}' ===")
+    #         v = Agent(system_message=system_vendeur(nom_v))
+    #         f = Agent(system_message=system_fermier(nom_f))
+    #         negociation(v, f, max_rounds)
 
-                                        Préoccupations à mobiliser : tes engrais minéraux habituels ont vu leurs prix exploser. 
-                                        Tu connais la directive Nitrates 170 kg N/ha/an et tu veux t'assurer de la conformité.""")
-    # Nombre maximal d'échanges sans qu'un prix ait été proposé
-    max_tours = 10
-    negociation(vendeur, fermier, max_tours)
 
 if __name__ == "__main__":
     main()

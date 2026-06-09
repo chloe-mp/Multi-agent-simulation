@@ -19,5 +19,5 @@ CONTEXTE_PAYS_BAS = """Contexte de la filière organique néerlandaise :
   a expiré fin 2025. Retour au plafond commun de la directive Nitrates : 170 kg N/ha/an.
 - Conséquence : surplus massif d'effluents d'élevage et de digestats aux Pays-Bas 
   qui doivent être exportés ou valorisés. Opportunité commerciale pour des 
-  entreprises comme NaturFertil qui collectent ce surplus, le transforment en 
+  entreprises comme FertIA qui collectent ce surplus, le transforment en 
   engrais organique premium aux normes UE, et l'exportent."""
