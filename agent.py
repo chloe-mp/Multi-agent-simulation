@@ -20,6 +20,13 @@ from profils import system_fermier, system_vendeur
 
 
 def retry(max_tentatives=10, delai_initial=2):
+    """Retry UNIQUEMENT pour les erreurs réseau transitoires (429/503, connexion).
+
+    ValidationError n'est PAS gérée ici : un décorateur générique relance
+    func(*args, **kwargs) à l'identique — il ne peut pas modifier les messages
+    entre deux tentatives. La correction des sorties invalides demande de
+    renvoyer l'erreur au modèle → elle vit dans chat() (self-correction).
+    """
     def decorateur(func):
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
@@ -42,12 +49,6 @@ def retry(max_tentatives=10, delai_initial=2):
                     print(f"Connexion impossible, pause {delai}s...")
                     time.sleep(delai)
                     delai = min(delai * 2, 60)
-                except ValidationError as e:
-                    # Le serveur a répondu, mais la sortie ne valide pas le schéma
-                    # (JSON malformé, ou contrainte comme gt=0 violée).
-                    # Ce n'est pas une surcharge serveur → on réessaie SANS pause.
-                    cause = e.errors()[0].get("msg", str(e))
-                    print(f"Sortie invalide (tentative {tentative + 1}) : {cause}")
             raise RuntimeError(f"Échec après {max_tentatives} tentatives.")
         return wrapper
     return decorateur
@@ -68,21 +69,46 @@ class Agent:
     def chat(self, message):
         """Process a user message and return a response"""
 
-        # @retry peut rejouer TOUT le corps de cette fonction.
-        # On ne touche donc pas à self.messages avant l'appel faillible :
-        # sinon le message utilisateur serait dupliqué à chaque réessai.
+        # @retry peut rejouer TOUT le corps de cette fonction (erreurs réseau).
+        # On ne touche donc pas à self.messages avant la fin : sinon le message
+        # utilisateur serait dupliqué à chaque réessai.
         messages_candidats = self.messages + [
             {'role': 'user', 'content': message}
         ]
 
-        response = self.client.chat(
-            model=self.model,
-            messages=messages_candidats,
-            format=DecisionNegociation.model_json_schema(),
-            options={'temperature': self.temperature}
-        )
+        # Boucle de self-correction : sur sortie invalide, on RENVOIE la cause au
+        # modèle dans le contexte de la tentative suivante — au lieu de rejouer à
+        # l'identique en espérant un meilleur tirage. Le feedback sert aux essais
+        # uniquement : il n'est JAMAIS persisté dans self.messages.
+        decision = None
+        cause = None
+        for tentative in range(3):
+            messages_essai = messages_candidats
+            if cause is not None:
+                messages_essai = messages_candidats + [
+                    {'role': 'user', 'content': (
+                        f"Ta réponse précédente était invalide ({cause}). "
+                        "Réponds uniquement avec un JSON conforme au schéma."
+                    )}
+                ]
 
-        decision = DecisionNegociation.model_validate_json(response.message.content)
+            response = self.client.chat(
+                model=self.model,
+                messages=messages_essai,
+                format=DecisionNegociation.model_json_schema(),
+                options={'temperature': self.temperature}
+            )
+
+            try:
+                decision = DecisionNegociation.model_validate_json(response.message.content)
+                break
+            except ValidationError as e:
+                cause = e.errors()[0].get("msg", str(e))
+                print(f"Sortie invalide (tentative {tentative + 1}/3) : {cause}")
+
+        if decision is None:
+            # 3 échecs malgré le feedback → échec franc, rattrapé par negociation().
+            raise RuntimeError("Sortie invalide après 3 tentatives de self-correction.")
 
         # On n'arrive ici que si l'appel ET la validation ont réussi.
         # C'est seulement maintenant qu'on valide la mutation de l'état partagé.
@@ -142,21 +168,19 @@ def negociation(vendeur, fermier, max_rounds):
         )
         dernier_message = reponse.message
 
-        # Étape 3 : la boucle d'échange
+        # Étape 3 : la boucle d'échange — fermier puis vendeur, factorisés :
+        # le corps est identique, seuls l'agent et le rôle changent.
         while etat.compteur_rounds < max_rounds and not etat.negociation_terminee:
-            # === Tour du fermier ===
-            reponse = jouer_tour(etat, fermier, "fermier", dernier_message)
-            dernier_message = reponse.message
-            if etat.negociation_terminee:
-                break
-
-            # === Tour du vendeur ===
-            reponse = jouer_tour(etat, vendeur, "vendeur", dernier_message)
-            dernier_message = reponse.message
-            if etat.negociation_terminee:
-                break
-
-            etat.compteur_rounds += 1
+            for agent, role in ((fermier, "fermier"), (vendeur, "vendeur")):
+                reponse = jouer_tour(etat, agent, role, dernier_message)
+                dernier_message = reponse.message
+                if etat.negociation_terminee:
+                    break
+            else:
+                # for/else : le else ne s'exécute QUE si le for n'a PAS été
+                # interrompu par break → les DEUX tours ont eu lieu,
+                # donc un round complet de plus.
+                etat.compteur_rounds += 1
 
     except (RuntimeError, ResponseError) as e:
         erreur = str(e)
