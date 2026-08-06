@@ -1,5 +1,7 @@
-from pydantic import BaseModel, Field, model_validator
 from typing import Literal
+
+from pydantic import BaseModel, Field, model_validator
+
 
 class DecisionNegociation(BaseModel):
     # NB : 'message' est défini EN PREMIER, volontairement. La génération JSON sous
@@ -37,48 +39,54 @@ class DecisionNegociation(BaseModel):
     prix_propose: float | None = Field(
         default=None,
         description=(
-        "Prix en €/tonne que TU PROPOSES ou que TU ACCEPTES dans ce tour. "
-        "REMPLIR avec le montant chiffré si : "
-        "(a) tu fais une OFFRE active (par exemple 'Je vous propose 700€/tonne'), "
-        "(b) tu DONNES TON ACCORD à un prix précis (par exemple 'J'accepte vos 740€'). "
-        "Si tu dis 'accepte' dans le champ statut, tu DOIS remplir prix_propose. "
-        "NE PAS remplir si : "
-        "(a) tu cites simplement un prix mentionné par l'autre partie dans une question "
-        "(par exemple 'votre prix de 800€ inclut-il X ?'), "
-        "(b) tu mentionnes un prix de marché de référence (par exemple 'l'urée coûte 600-700€/tonne'). "
-        "Citer un prix n'est PAS proposer. Mais si tu acceptes ou proposes, "
-        "tu DOIS donner le chiffre concret dans ce champ. "
-        "IMPORTANT : le montant que tu mets ici DOIT apparaître, écrit en chiffres, dans "
-        "ton message ci-dessus. Ne renseigne jamais un prix qui ne figure pas dans le texte "
-        "que tu viens d'écrire."
-    ),
-        gt=0
+            "Prix en €/tonne que TU PROPOSES ou que TU ACCEPTES dans ce tour. "
+            "REMPLIR avec le montant chiffré si : "
+            "(a) tu fais une OFFRE active (par exemple 'Je vous propose 700€/tonne'), "
+            "(b) tu DONNES TON ACCORD à un prix précis (par exemple 'J'accepte vos 740€'). "
+            "Si tu dis 'accepte' dans le champ statut, tu DOIS remplir prix_propose. "
+            "NE PAS remplir si : "
+            "(a) tu cites simplement un prix mentionné par l'autre partie dans une question "
+            "(par exemple 'votre prix de 800€ inclut-il X ?'), "
+            "(b) tu mentionnes un prix de marché de référence (par exemple 'l'urée coûte 600-700€/tonne'). "
+            "Citer un prix n'est PAS proposer. Mais si tu acceptes ou proposes, "
+            "tu DOIS donner le chiffre concret dans ce champ. "
+            "IMPORTANT : le montant que tu mets ici DOIT apparaître, écrit en chiffres, dans "
+            "ton message ci-dessus. Ne renseigne jamais un prix qui ne figure pas dans le texte "
+            "que tu viens d'écrire."
+        ),
+        gt=0,
     )
 
-    @model_validator(mode='after')
+    @model_validator(mode="after")
     def prix_obligatoire_si_accepte(self):
         if self.statut == "accepte" and self.prix_propose is None:
             raise ValueError("statut='accepte' exige un prix_propose non nul.")
         return self
 
+
 class Tour(BaseModel):
     """Un tour de parole dans une négociation : UNE seule prise de parole
     (qui parle, et ce qu'il dit). À distinguer d'un 'round' = un aller-retour
     complet fermier + vendeur (compté par nombre_rounds dans Resultat)."""
-    role: Literal['fermier', 'vendeur']
+
+    role: Literal["fermier", "vendeur"]
     decision: DecisionNegociation
+
 
 class Resultat(BaseModel):
     """Issue finale d'une négociation."""
-    statut_final: Literal['refuse', 'accepte', 'max_rounds_atteint', 'erreur']
+
+    statut_final: Literal["refuse", "accepte", "max_rounds_atteint", "erreur"]
     prix_final: float | None = Field(default=None, gt=0)
     # nb de ROUNDS complets (aller-retour fermier + vendeur) écoulés.
     # Différent du nombre de prises de parole, qui est len(tours).
     nombre_rounds: int
 
+
 class Negociation(BaseModel):
     """Trace complète d'une négociation, prête à être sérialisée."""
-    horodatage: str # format ISO 8601, ex: "2026-06-02T08:15:00"
+
+    horodatage: str  # format ISO 8601, ex: "2026-06-02T08:15:00"
     modele: str
     temperature: float
     tours: list[Tour]  # toutes les prises de parole, dans l'ordre

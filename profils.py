@@ -25,7 +25,6 @@ Usage typique (voir main() dans agent.py) :
 
 from contexte import CONTEXTE_GEOPOLITIQUE, CONTEXTE_PAYS_BAS
 
-
 # ===========================================================================
 #  VENDEUR (commercial)
 # ===========================================================================
@@ -90,6 +89,7 @@ PROFILS_FERMIER = {
 # ===========================================================================
 #  Assemblage : BASE + PROFIL + CONTEXTE
 # ===========================================================================
+
 
 def _assembler(base, registre, nom_profil, role_label):
     """Assemble un prompt système complet pour un rôle donné.
