@@ -24,18 +24,16 @@ Le système combine plusieurs couches de défense contre les défaillances LLM :
 4. **Décorateur retry** gérant trois types d'exceptions (`ResponseError`, `ConnectionError`, `ValidationError`)
 5. **Pattern transactionnel** sur `self.messages` (mutation seulement après succès)
 6. **Écriture atomique** des fichiers JSON (préservation des fichiers corrompus avec suffixe `.corrupt`)
-7. **Audit a posteriori** des hallucinations de prix (`auditer_negociation`)
+7. **Audit a posteriori** des hallucinations de prix (`auditer_negociation`, exécuté automatiquement à la fin de chaque négociation)
 
 ## Installation
 
-Prérequis : Python 3.13, [Ollama](https://ollama.com) installé avec le modèle `qwen3:8b`.
+Prérequis : [uv](https://docs.astral.sh/uv/) (installe Python ≥ 3.13 tout seul), [Ollama](https://ollama.com) avec le modèle `qwen3:8b`.
 
 ```bash
 git clone <url-du-repo>
 cd <nom-du-dossier>
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+uv sync
 ollama pull qwen3:8b
 ```
 
@@ -52,5 +50,5 @@ Les négociations sont sauvegardées dans `negociations.json`.
 ## Tests
 
 ```bash
-pytest test_negociation.py -v
+uv run pytest test_negociation.py -v
 ```

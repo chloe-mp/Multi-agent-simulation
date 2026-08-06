@@ -1,0 +1,19 @@
+[project]
+name = "ai-agent-negociation"
+version = "0.1.0"
+description = "Simulateur de négociation B2B multi-agents (Ollama + Pydantic)"
+requires-python = ">=3.13"
+dependencies = [
+    "ollama==0.6.2",
+    "pydantic==2.13.4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.0.3",
+    "ruff>=0.16.1",
+]
+
+# Projet exécutable, pas un package à installer : pas de build backend.
+[tool.uv]
+package = false

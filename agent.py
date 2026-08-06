@@ -1,11 +1,15 @@
-import time
 import functools
+import time
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+
 from ollama import Client, ResponseError
-from models import DecisionNegociation, Tour, Resultat, Negociation
-from json_chat_history import save_negociation
-from profils import system_vendeur, system_fermier, PROFILS_VENDEUR, PROFILS_FERMIER
-from datetime import datetime
 from pydantic import ValidationError
+
+from audit import auditer_negociation
+from json_chat_history import save_negociation
+from models import DecisionNegociation, Negociation, Resultat, Tour
+from profils import system_fermier, system_vendeur
 
 # ---------------------------------------------------------------------------
 # Convention de vocabulaire (pour lever le double sens de "tour") :
@@ -87,134 +91,124 @@ class Agent:
         ]
         return decision
 
+@dataclass
+class EtatNegociation:
+    tours: list = field(default_factory=list)
+    un_prix_a_ete_mentionne: bool = False
+    compteur_rounds: int = 0
+    negociation_terminee: bool = False
 
-def jouer_tour(agent, role, message_a_envoyer, tours, un_prix_a_ete_mentionne):
-    """Fait parler un agent une fois (= UN tour), enregistre la prise de parole,
-    et calcule si la négo s'arrête.
+def jouer_tour(etat, agent, role, message_a_envoyer):
+    """Fait parler un agent une fois (= UN tour) et met à jour l'état partagé.
 
-    Factorise ce qui était dupliqué entre le bloc fermier et le bloc vendeur :
-    ce qui est IDENTIQUE forme le corps, ce qui DIFFÈRE (l'agent, le rôle, le
-    message envoyé) devient des paramètres.
-
-    Renvoie un triplet (ce qu'on réaffecte doit être RENVOYÉ pour remonter à
-    l'appelant ; réaffecter un paramètre ici ne le changerait pas dehors) :
-      - reponse                 : la DecisionNegociation produite
-      - un_prix_a_ete_mentionne : le drapeau MIS À JOUR
-      - negociation_terminee    : True si CE tour conclut la négociation
-    `tours` est MUTÉ en place (.append) → pas besoin de le renvoyer.
+    Tous les effets portent sur `etat` : enregistrement du tour, affichage,
+    drapeau de prix, calcul d'arrêt. Retourne uniquement la décision produite.
     """
     reponse = agent.chat(message_a_envoyer)
-    tours.append(Tour(role=role, decision=reponse))
+    etat.tours.append(Tour(role=role, decision=reponse))
     print(f"{role.upper()} [statut={reponse.statut}] :", reponse.message)
 
     if reponse.prix_propose is not None:
         print(f"  → Prix mentionné : {reponse.prix_propose}€/tonne")
-        un_prix_a_ete_mentionne = True
+        etat.un_prix_a_ete_mentionne = True
 
-    negociation_terminee = (
+    etat.negociation_terminee = (
         (reponse.statut == "accepte" and reponse.prix_propose is not None)
-        or (reponse.statut == "refuse" and un_prix_a_ete_mentionne)
+        or (reponse.statut == "refuse" and etat.un_prix_a_ete_mentionne)
     )
-    return reponse, un_prix_a_ete_mentionne, negociation_terminee
+    return reponse
 
 
 def negociation(vendeur, fermier, max_rounds):
-    horodatage = datetime.now().isoformat()
-    tours = []  # liste des PRISES DE PAROLE (un Tour = une seule prise de parole)
+    horodatage = datetime.now(UTC).isoformat()
 
-    # Étape 1 : initialisation
-    compteur_rounds = 0  # nb de ROUNDS complets (fermier + vendeur) écoulés
-    negociation_terminee = False
-    un_prix_a_ete_mentionne = False
-    erreur = None  # message d'erreur si l'échange ne peut pas aboutir (None = pas d'erreur)
+    # L'état est créé ICI, neuf à chaque appel : s'il était passé en paramètre,
+    # un appelant qui le réutiliserait (ex. le round-robin) mélangerait les
+    # négociations entre elles — même piège que la liste partagée, un niveau
+    # au-dessus.
+    etat = EtatNegociation()
+    erreur = None  # reste LOCAL : jouer_tour n'y touche pas
 
-    # Tout l'échange (qui appelle le LLM) est sous try : si un appel échoue
-    # DÉFINITIVEMENT (retries épuisés → RuntimeError, ou erreur serveur non
-    # transitoire → ResponseError), on ne laisse PAS l'exception tout faire
-    # planter — on enregistre la négo en "erreur". On capture CES deux cas
-    # précis, pas un `except Exception` nu (qui masquerait les vrais bugs).
+    # Tout l'échange est sous try : échec définitif (retries épuisés → RuntimeError,
+    # ou erreur serveur non transitoire → ResponseError) → négo enregistrée en
+    # "erreur", pas de crash.
     try:
         # Étape 2 : amorce — le vendeur parle en premier.
-        # On jette le 3e retour avec `_` : à l'ouverture la négo ne peut pas se
-        # conclure, donc negociation_terminee reste à False.
-        reponse, un_prix_a_ete_mentionne, _ = jouer_tour(
+        reponse = jouer_tour(
+            etat,
             vendeur,
             "vendeur",
             "Démarre la conversation en abordant un agriculteur pour lui présenter ton produit.",
-            tours,
-            un_prix_a_ete_mentionne,
         )
         dernier_message = reponse.message
 
         # Étape 3 : la boucle d'échange
-        while compteur_rounds < max_rounds and not negociation_terminee:
+        while etat.compteur_rounds < max_rounds and not etat.negociation_terminee:
             # === Tour du fermier ===
-            reponse, un_prix_a_ete_mentionne, negociation_terminee = jouer_tour(
-                fermier, "fermier", dernier_message, tours, un_prix_a_ete_mentionne,
-            )
+            reponse = jouer_tour(etat, fermier, "fermier", dernier_message)
             dernier_message = reponse.message
-            if negociation_terminee:
+            if etat.negociation_terminee:
                 break
 
             # === Tour du vendeur ===
-            reponse, un_prix_a_ete_mentionne, negociation_terminee = jouer_tour(
-                vendeur, "vendeur", dernier_message, tours, un_prix_a_ete_mentionne,
-            )
+            reponse = jouer_tour(etat, vendeur, "vendeur", dernier_message)
             dernier_message = reponse.message
-            if negociation_terminee:
+            if etat.negociation_terminee:
                 break
 
-            compteur_rounds += 1
+            etat.compteur_rounds += 1
 
     except (RuntimeError, ResponseError) as e:
-        # RuntimeError  : @retry a épuisé ses tentatives.
-        # ResponseError : erreur serveur NON transitoire, relancée par @retry.
         erreur = str(e)
         print(f"Erreur pendant la négociation : {erreur}")
 
-    # === Bloc résultat ===
-    # Trois issues possibles, dans l'ordre de priorité :
-    #   1. erreur       → l'échange a planté
-    #   2. pas terminée → on a atteint le plafond de rounds
-    #   3. terminée     → accord ou refus, on lit le dernier tour
+    # === Bloc résultat : 1. erreur  2. plafond de rounds  3. accord/refus ===
     if erreur is not None:
         statut_final = "erreur"
         prix_final = None
-    elif not negociation_terminee:
+    elif not etat.negociation_terminee:
         statut_final = "max_rounds_atteint"
         prix_final = None
     else:
-        dernier_tour = tours[-1]
+        dernier_tour = etat.tours[-1]
         statut_final = dernier_tour.decision.statut
         prix_final = dernier_tour.decision.prix_propose if statut_final == "accepte" else None
 
     resultat = Resultat(
         statut_final=statut_final,
         prix_final=prix_final,
-        nombre_rounds=compteur_rounds,
+        nombre_rounds=etat.compteur_rounds,
     )
 
     trace = Negociation(
         horodatage=horodatage,
         modele=vendeur.model,
         temperature=vendeur.temperature,
-        tours=tours,
+        tours=etat.tours,
         resultat=resultat,
     )
 
     # On sauvegarde dans TOUS les cas — y compris en erreur, pour garder la trace.
-    save_negociation(trace.model_dump())
+    donnees_trace = trace.model_dump()
+    save_negociation(donnees_trace)
+
+    # Audit a posteriori des prix-fantômes.
+    fantomes = auditer_negociation(donnees_trace)
+    if fantomes:
+        print(f"AUDIT — {len(fantomes)} prix-fantôme(s) détecté(s) : un prix_propose n'apparaît pas dans son message.")
 
     # Étape 4 : résumé (chaque branche est autonome)
     if erreur is not None:
-        print(f"Négociation interrompue par une erreur après {compteur_rounds} rounds.")
-    elif negociation_terminee:
+        print(f"Négociation interrompue par une erreur après {etat.compteur_rounds} rounds.")
+    elif etat.negociation_terminee:
         if statut_final == "accepte":
-            print(f"Accord trouvé après {compteur_rounds} rounds.")
+            print(f"Accord trouvé après {etat.compteur_rounds} rounds.")
         else:
-            print(f"Négociation rompue (refus) après {compteur_rounds} rounds.")
+            print(f"Négociation rompue (refus) après {etat.compteur_rounds} rounds.")
     else:
-        print(f"Pas d'accord (max rounds atteint) après {compteur_rounds} rounds.")
+        print(f"Pas d'accord (max rounds atteint) après {etat.compteur_rounds} rounds.")
+
+    return resultat
 
 
 def main():
