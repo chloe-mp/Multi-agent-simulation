@@ -7,11 +7,11 @@ from audit import (
     auditer_negociation,
     prix_dans_message,
 )
-from json_chat_history import (
+from models import DecisionNegociation, Negociation
+from persistence import (
     load_historique_negociations,
     save_negociation,
 )
-from models import DecisionNegociation, Negociation
 
 
 def test_prix_present_simple():

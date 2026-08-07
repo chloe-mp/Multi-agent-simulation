@@ -8,10 +8,13 @@ Le projet simule une négociation entre Pierre (commercial fictif de FertIA) et 
 
 ## Architecture
 
-- `agent.py` — Classe `Agent` et boucle de négociation
+- `agent.py` — Classe `Agent` et point d'entrée (`main`)
+- `negociation.py` — Boucle de négociation (`jouer_tour`, `negociation`, `EtatNegociation`)
+- `retry.py` — Décorateur retry (erreurs réseau transitoires uniquement)
 - `models.py` — Modèles Pydantic (`DecisionNegociation`, `Tour`, `Resultat`, `Negociation`)
+- `profils.py` — Profils de personnalité des agents (assemblage BASE + PROFIL + CONTEXTE)
 - `contexte.py` — Contextes sectoriels (géopolitique, filière néerlandaise)
-- `json_chat_history.py` — Persistance JSON atomique
+- `persistence.py` — Persistance JSON atomique
 - `audit.py` — Audit a posteriori (détection des prix-fantômes)
 - `test_negociation.py` — Tests unitaires (pytest)
 
@@ -46,7 +49,7 @@ Lancer une simulation :
 python agent.py
 ```
 
-Les négociations sont sauvegardées dans `negociations.json`.
+Les négociations sont sauvegardées dans `negociations.json`, **à la racine du projet** — le chemin est ancré sur le dossier du code (`persistence.py`), pas sur le répertoire de lancement.
 
 ## Tests
 
