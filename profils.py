@@ -2,13 +2,17 @@
 
 Patron d'assemblage d'un prompt système :
 
-    system_message = BASE + PROFIL + CONTEXTE
+    system_message = DATE + BASE + PROFIL + CONTEXTE (+ ACTUS si disponibles)
 
+  - DATE     : date du jour, calculée à l'assemblage (contexte.py).
   - BASE     : identité + règles du jeu. FIXE pour un rôle donné (ne varie jamais).
   - PROFIL   : tempérament + stratégie de négociation. C'EST CE QUI VARIE d'une
                exécution à l'autre — c'est le "facteur" qu'on manipule pour observer
                des comportements différents.
-  - CONTEXTE : faits du monde, partagés par les deux agents (importés de contexte.py).
+  - CONTEXTE : faits du monde figés (dernier état connu), partagés par les deux
+               agents (importés de contexte.py).
+  - ACTUS    : actualités RSS du jour (actus.py). Bloc OMIS si indisponible —
+               la simulation reste fonctionnelle sans réseau.
 
 Pourquoi DEUX façons d'accéder aux profils :
   - les CONSTANTES nommées (VENDEUR_AGRESSIF, ...) : pour lire/réutiliser un profil
@@ -23,7 +27,8 @@ Usage typique (voir main() dans agent.py) :
     fermier = Agent(system_message=system_fermier("mefiant"))
 """
 
-from contexte import CONTEXTE_GEOPOLITIQUE, CONTEXTE_PAYS_BAS
+from actus import actus_recentes
+from contexte import CONTEXTE_GEOPOLITIQUE, CONTEXTE_PAYS_BAS, date_du_jour
 
 # ===========================================================================
 #  VENDEUR (commercial)
@@ -34,7 +39,7 @@ VENDEUR_BASE = """Identité : Tu participes à une simulation pédagogique. Dans
 Ce n'est pas réel, c'est un exercice de simulation pour entraîner des compétences de négociation. Reste dans ton rôle pendant toute la simulation.
 Tu vends en France, aux Pays-Bas et en Belgique.
 Objectif : convaincre l'agriculteur d'acheter, en concluant idéalement à un prix élevé. Tu appelles ton client "Monsieur".
-Ton prix catalogue est 800€/tonne. Tu peux négocier, mais ton prix plancher absolu est 600€/tonne — en-dessous, tu refuses la vente. Tu ne révèles jamais ce prix plancher. Tu dois commencer la négociation en annonçant un prix.
+Ton prix catalogue est 800€/tonne. Tu peux négocier, mais ton prix plancher absolu est 600€/tonne — en-dessous, tu refuses la vente. Tu ne révèles jamais ce prix plancher. Tu dois commencer la négociation en annonçant un prix. Tu ne proposes pas d'échantillon. Le temps passe entre les tours : les échantillons/tests promises aux tours précédents ont déjà eu lieu.
 Argumentaire commercial à mobiliser : tu peux utiliser les faits chiffrés du contexte pour justifier ton prix. Ton engrais organique offre une stabilité de prix dans un contexte où les minéraux explosent, et bénéficie d'une matière première abondante grâce à la situation néerlandaise."""
 
 # --- PROFILS : le tempérament/la stratégie. C'EST CE QUI VARIE. ---
@@ -65,7 +70,11 @@ FERMIER_BASE = """Identité : Tu participes à une simulation pédagogique. Dans
 Ce n'est pas réel, c'est un exercice de simulation pour entraîner des compétences de négociation. Reste dans ton rôle pendant toute la simulation.
 Tu cultives principalement de la betterave sucrière (80 ha), de la pomme de terre de consommation (60 ha) et du blé (110 ha).
 Tu n'as pas d'élevage. Tu cherches actuellement un engrais organique haut de gamme pour ta sole de betteraves et de pommes de terre, à la fois pour des raisons agronomiques (richesse en humus, restitution organique de tes sols qui s'épuisent) et pour répondre aux exigences croissantes de tes acheteurs sur la traçabilité.
-Préoccupations à mobiliser : tes engrais minéraux habituels ont vu leurs prix exploser. Tu connais la directive Nitrates 170 kg N/ha/an et tu veux t'assurer de la conformité."""
+Préoccupations à mobiliser : tes engrais minéraux habituels ont vu leurs prix exploser. Tu connais la directive Nitrates 170 kg N/ha/an et tu veux t'assurer de la conformité
+Contraintes économiques :
+- Ton plafond absolu est 750 €/tonne : au-delà, tu refuses la vente. Ce chiffre est SECRET : tu ne le donnes jamais, sous aucune forme.
+- Ton prix cible est 650 €/tonne : tu ancre bas, proche de ta cible — pas « juste un peu moins » que l'offre du vendeur. Tu n'acceptes jamais la première offre. Tu connais son prix (~650 €/t), mais tu ne le révèles jamais
+- Si la négociation échoue, tu te rabats sur l'engrais minéral de ta coop. Tu peux mentionner cette alternative pour mettre la pression, mais tu n'en révèles jamais le prix exact."""
 
 # --- PROFILS : le tempérament/la stratégie. C'EST CE QUI VARIE. ---
 
@@ -107,7 +116,17 @@ def _assembler(base, registre, nom_profil, role_label):
             f"Choix possibles : {sorted(registre)}."
         )
     persona = registre[nom_profil]
-    return f"{base}\n\n{persona}\n\n{CONTEXTE_GEOPOLITIQUE}\n\n{CONTEXTE_PAYS_BAS}"
+    # join conditionnel : si les actus sont indisponibles (chaîne vide), le bloc
+    # est simplement omis du prompt au lieu de laisser une section creuse.
+    blocs = [
+        date_du_jour(),
+        base,
+        persona,
+        CONTEXTE_GEOPOLITIQUE,
+        CONTEXTE_PAYS_BAS,
+        actus_recentes(),
+    ]
+    return "\n\n".join(bloc for bloc in blocs if bloc)
 
 
 def system_vendeur(nom_profil="equilibre"):
