@@ -16,23 +16,27 @@ class DecisionNegociation(BaseModel):
         )
     )
 
-    statut: Literal["en_cours", "accepte", "refuse"] = Field(
+    statut: Literal["en_cours", "contre_propose", "accepte", "rompre"] = Field(
         description=(
             "État de cette étape de la négociation commerciale. "
-            "Utilise 'en_cours' par défaut tant que la négociation est active. "
-            "Tu DOIS rester en 'en_cours' tant que la négociation n'a pas explicitement "
-            "convergé sur un chiffre précis en €/tonne, accepté de part et d'autre. "
-            "'accepte' : à utiliser UNIQUEMENT quand un prix précis (un montant concret en "
-            "€/tonne) a été proposé par l'autre partie et que tu donnes ton accord final "
-            "définitif à CE prix. Tu DOIS alors aussi remplir le champ prix_propose avec ce "
-            "montant. Si aucun prix précis n'a été échangé, ou si tu renvoies à une réunion "
-            "ultérieure, ou si tu acceptes seulement un test/échantillon/visio sans accord "
-            "commercial sur un prix, 'accepte' est INTERDIT — utilise 'en_cours' à la place. "
-            "'refuse' : à utiliser UNIQUEMENT quand les positions sur le prix sont totalement "
-            "irréconciliables après plusieurs tours de négociation où des prix concrets ont "
-            "été échangés. Au premier tour de discussion, ou si aucun prix n'a été mentionné, "
-            "'refuse' est INTERDIT. Ne pas utiliser 'refuse' pour décliner poliment la "
-            "conversation — dans une simulation, tu continues toujours à négocier."
+            "'en_cours' : discussions préliminaires — questions, cadrage, aucune "
+            "offre chiffrée encore sur la table. "
+            "'contre_propose' : tu rejettes l'offre de l'autre partie MAIS la "
+            "négociation CONTINUE — c'est le statut normal du marchandage : dès que "
+            "tu dis « trop cher », « je préfère X », ou que tu proposes un autre "
+            "prix, utilise 'contre_propose'. "
+            "'accepte' : à utiliser UNIQUEMENT quand un prix précis (un montant "
+            "concret en €/tonne) a été proposé par l'autre partie et que tu donnes "
+            "ton accord final définitif à CE prix. Tu DOIS alors aussi remplir le "
+            "champ prix_propose avec ce montant. Si aucun prix précis n'a été "
+            "échangé, ou si tu renvoies à une réunion ultérieure, ou si tu acceptes "
+            "seulement un test/échantillon/visio sans accord commercial sur un "
+            "prix, 'accepte' est INTERDIT — utilise 'contre_propose' à la place. "
+            "'rompre' : tu quittes DÉFINITIVEMENT la négociation (rupture) — "
+            "UNIQUEMENT quand les positions sur le prix sont totalement "
+            "irréconciliables après plusieurs tours où des prix concrets ont été "
+            "échangés. Ne JAMAIS utiliser 'rompre' pour décliner une offre (c'est "
+            "le rôle de 'contre_propose') ni pour clore poliment la conversation."
         )
     )
 
@@ -76,7 +80,7 @@ class Tour(BaseModel):
 class Resultat(BaseModel):
     """Issue finale d'une négociation."""
 
-    statut_final: Literal["refuse", "accepte", "max_rounds_atteint", "erreur"]
+    statut_final: Literal["rompre", "accepte", "max_rounds_atteint", "erreur"]
     prix_final: float | None = Field(default=None, gt=0)
     # nb de ROUNDS complets (aller-retour fermier + vendeur) écoulés.
     # Différent du nombre de prises de parole, qui est len(tours).

@@ -21,7 +21,6 @@ class EtatNegociation:
     tour/round ci-dessus). Créé neuf par negociation() à chaque appel."""
 
     tours: list[Tour] = field(default_factory=list)
-    un_prix_a_ete_mentionne: bool = False
     compteur_rounds: int = 0
     negociation_terminee: bool = False
 
@@ -38,11 +37,10 @@ def jouer_tour(etat, agent, role, message_a_envoyer):
 
     if reponse.prix_propose is not None:
         print(f"  → Prix mentionné : {reponse.prix_propose}€/tonne")
-        etat.un_prix_a_ete_mentionne = True
 
     etat.negociation_terminee = (
         reponse.statut == "accepte" and reponse.prix_propose is not None
-    ) or (reponse.statut == "refuse" and etat.un_prix_a_ete_mentionne)
+    ) or reponse.statut == "rompre"
     return reponse
 
 
@@ -87,7 +85,7 @@ def negociation(vendeur, fermier, max_rounds):
         erreur = str(e)
         print(f"Erreur pendant la négociation : {erreur}")
 
-    # === Bloc résultat : 1. erreur  2. plafond de rounds  3. accord/refus ===
+    # === Bloc résultat : 1. erreur  2. plafond de rounds  3. accord/rupture ===
     if erreur is not None:
         statut_final = "erreur"
         prix_final = None
@@ -135,7 +133,7 @@ def negociation(vendeur, fermier, max_rounds):
         if statut_final == "accepte":
             print(f"Accord trouvé après {etat.compteur_rounds} rounds.")
         else:
-            print(f"Négociation rompue (refus) après {etat.compteur_rounds} rounds.")
+            print(f"Négociation rompue après {etat.compteur_rounds} rounds.")
     else:
         print(f"Pas d'accord (max rounds atteint) après {etat.compteur_rounds} rounds.")
 

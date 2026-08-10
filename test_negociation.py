@@ -3,6 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
+import negociation as module_negociation
 from audit import (
     auditer_negociation,
     prix_dans_message,
@@ -141,3 +142,116 @@ def test_load_fichier_corrompu_leve_une_erreur(tmp_path):
     fichier.write_text("{ ceci n'est pas du json", encoding="utf-8")
     with pytest.raises(ValueError):
         load_historique_negociations(filename=str(fichier))
+
+
+# --- Boucle de négociation (faux agents scriptés, aucun appel LLM) -----------
+
+
+class FauxAgent:
+    """Agent scripté : joue des décisions pré-enregistrées dans l'ordre."""
+
+    model = "faux-modele"
+    temperature = 0.0
+
+    def __init__(self, decisions):
+        self.decisions = list(decisions)
+
+    def chat(self, message):
+        if not self.decisions:
+            # La boucle ne devrait jamais demander plus de répliques que prévu
+            # par le scénario du test — échec franc sinon.
+            raise AssertionError("FauxAgent à court de répliques scriptées")
+        return self.decisions.pop(0)
+
+
+def _decision(message, statut="en_cours", prix=None):
+    return DecisionNegociation(message=message, statut=statut, prix_propose=prix)
+
+
+@pytest.fixture
+def sauvegardes(monkeypatch):
+    """Capture les traces sauvegardées au lieu d'écrire negociations.json."""
+    capture = []
+    monkeypatch.setattr(module_negociation, "save_negociation", capture.append)
+    return capture
+
+
+def test_boucle_accord(sauvegardes):
+    """Le fermier accepte dès sa 1re réponse → accord au prix accepté."""
+    vendeur = FauxAgent([_decision("Je propose 800€/tonne.", prix=800.0)])
+    fermier = FauxAgent(
+        [_decision("J'accepte vos 800€.", statut="accepte", prix=800.0)]
+    )
+    resultat = module_negociation.negociation(vendeur, fermier, max_rounds=10)
+    assert resultat.statut_final == "accepte"
+    assert resultat.prix_final == 800.0
+    # Acceptation avant la fin du 1er aller-retour → 0 round complet écoulé.
+    assert resultat.nombre_rounds == 0
+    assert len(sauvegardes) == 1
+    Negociation.model_validate(sauvegardes[0])  # la trace respecte le contrat
+
+
+def test_boucle_rompre(sauvegardes):
+    """Rupture explicite → statut 'rompre', pas de prix final, arrêt immédiat."""
+    vendeur = FauxAgent([_decision("Je propose 800€/tonne.", prix=800.0)])
+    fermier = FauxAgent([_decision("Trop cher, j'arrête.", statut="rompre")])
+    resultat = module_negociation.negociation(vendeur, fermier, max_rounds=10)
+    assert resultat.statut_final == "rompre"
+    assert resultat.prix_final is None
+
+
+def test_boucle_contre_propose_ne_termine_pas(sauvegardes):
+    """'contre_propose' = rejet de l'offre MAIS la négo CONTINUE.
+
+    Test de régression : avant, le modèle utilisait 'refuse' pour « offre
+    rejetée » alors que la machine d'état l'entendait « rupture » — une négo
+    pouvait se terminer sur un simple désaccord de prix.
+    """
+    vendeur = FauxAgent(
+        [
+            _decision("Je propose 800€/tonne.", prix=800.0),
+            _decision("Je propose 700€/tonne.", prix=700.0),
+        ]
+    )
+    fermier = FauxAgent(
+        [
+            _decision("Trop cher, je dis 650€.", statut="contre_propose", prix=650.0),
+            _decision("J'accepte vos 700€.", statut="accepte", prix=700.0),
+        ]
+    )
+    resultat = module_negociation.negociation(vendeur, fermier, max_rounds=10)
+    assert resultat.statut_final == "accepte"
+    assert resultat.prix_final == 700.0
+    # amorce + 1 round complet + l'acceptation = 4 tours : la négo a continué
+    # après la contre-proposition.
+    assert len(sauvegardes[0]["tours"]) == 4
+
+
+def test_boucle_max_rounds(sauvegardes):
+    """Personne ne conclut → plafond atteint, tous les tours enregistrés."""
+    # 1 amorce vendeur + 2 rounds × (fermier + vendeur) = 5 répliques attendues.
+    vendeur = FauxAgent(
+        [_decision("Je propose 800€/tonne.", prix=800.0)]
+        + [_decision("Je maintiens ma proposition.") for _ in range(2)]
+    )
+    fermier = FauxAgent([_decision("Laissez-moi réfléchir.") for _ in range(2)])
+    resultat = module_negociation.negociation(vendeur, fermier, max_rounds=2)
+    assert resultat.statut_final == "max_rounds_atteint"
+    assert resultat.nombre_rounds == 2
+    assert len(sauvegardes[0]["tours"]) == 5
+
+
+def test_boucle_erreur_sauvegarde_quand_meme(sauvegardes):
+    """Un agent en panne définitive → statut 'erreur', MAIS trace conservée."""
+
+    class AgentEnPanne(FauxAgent):
+        def chat(self, message):
+            raise RuntimeError("Sortie invalide après 3 tentatives.")
+
+    vendeur = FauxAgent([_decision("Je propose 800€/tonne.", prix=800.0)])
+    fermier = AgentEnPanne([])
+    resultat = module_negociation.negociation(vendeur, fermier, max_rounds=10)
+    assert resultat.statut_final == "erreur"
+    assert resultat.prix_final is None
+    assert len(sauvegardes) == 1
+    Negociation.model_validate(sauvegardes[0])
